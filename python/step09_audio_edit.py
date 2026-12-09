@@ -265,6 +265,15 @@ def parse_loudnorm_stats(stderr_text: str) -> dict | None:
     return None
 
 
+def measure_lufs(input_path: str, af: str | None = None) -> float | None:
+    import re
+    chain = f"{af},ebur128" if af else "ebur128"
+    result = subprocess.run(["ffmpeg", "-hide_banner", "-i", str(input_path), "-af", chain, "-f", "null", os.devnull],
+                            capture_output=True, text=True, encoding="utf-8", errors="replace")
+    found = re.findall(r"I:\s+(-?[\d.]+) LUFS", result.stderr)
+    return float(found[-1]) if found else None
+
+
 def normalize_and_encode(input_path: str, output_path: str,
                           target_lufs: float = -16, fmt: str = "mp3") -> None:
     """2パス ラウドネス正規化 + エンコード"""
@@ -275,32 +284,27 @@ def normalize_and_encode(input_path: str, output_path: str,
     else:
         codec_args = ["-c:a", "aac", "-b:a", "256k"]
 
-    # パス1: 測定
-    print("[INFO] ラウドネス測定中 (pass 1/2)...")
-    cmd_measure = [
-        "ffmpeg", "-i", str(input_path),
-        "-af", f"loudnorm=I={target_lufs}:TP=-1.5:LRA=11:print_format=json",
-        "-f", "null", os.devnull
-    ]
-    result = subprocess.run(cmd_measure, capture_output=True, text=True, encoding="utf-8", errors="replace")
-    measured = parse_loudnorm_stats(result.stderr)
+    # loudnorm の linear=true は、上げた分でピークが TP を超えると dynamic に切り替わり、
+    # 目標より 1.5dB ほど小さいまま終わる。一定のゲインを掛け、ピークだけを
+    # 4倍オーバーサンプリングしたリミッターで抑える（true peak が -1.5dB を超えないよう -2dB で切る）。
+    def gain_filter(gain_db: float) -> str:
+        return (f"volume={gain_db:.2f}dB,aresample=192000,"
+                f"alimiter=limit={10 ** (-2 / 20):.4f}:level=false,aresample=48000")
 
-    if measured:
-        # パス2: 測定値を使って線形補正
-        print(f"[INFO] 測定完了: I={measured['input_i']}LUFS, TP={measured['input_tp']}dB")
-        af_filter = (
-            f"loudnorm=I={target_lufs}:TP=-1.5:LRA=11"
-            f":measured_I={measured['input_i']}"
-            f":measured_LRA={measured['input_lra']}"
-            f":measured_TP={measured['input_tp']}"
-            f":measured_thresh={measured['input_thresh']}"
-            f":linear=true"
-        )
-        print("[INFO] ラウドネス補正 + エンコード中 (pass 2/2)...")
-    else:
-        # フォールバック: 1パス
+    print("[INFO] ラウドネス測定中...")
+    measured = measure_lufs(input_path)
+    if measured is None:
         print("[WARN] 測定値取得失敗、1パスモードで実行")
         af_filter = f"loudnorm=I={target_lufs}:TP=-1.5:LRA=11"
+    else:
+        gain = target_lufs - measured
+        for _ in range(3):
+            got = measure_lufs(input_path, gain_filter(gain))
+            if got is None or abs(target_lufs - got) < 0.15:
+                break
+            gain += target_lufs - got
+        print(f"[INFO] 測定 I={measured}LUFS → ゲイン {gain:+.2f}dB + リミッター")
+        af_filter = gain_filter(gain)
 
     cmd = [
         "ffmpeg", "-y", "-i", str(input_path),

@@ -143,6 +143,24 @@ crosstalk_result.jsonも参照し、被り直後の言い直しを優先的に�
 - **シングルトラック時**: 従来どおり1トラックでカット→正規化→エンコード
 - 出力: output.mp3 (or .m4a), tracks/ (中間ファイル)
 
+## Step 9b: render_check (Python + Claude Code)
+書き出した音声を文字起こしし直し、カットのつなぎ目を読んで確かめる。元音声の文字起こしでは、切った後に聞いてどうつながるかが分からないため。
+```bash
+.venv/bin/python step09b_render_check.py --run ../runs/{run_id}
+```
+- GPU で約5分。`run_in_background` で回す。結果は `step09b_render_check/seams.md`（3秒以上切ったつなぎ目と話題カットごとに、前後20秒の発言）
+- seams.md を全部読み、次のつなぎ目を探す
+  - 言いかけが残っている。カットの前の終わりだけでなく、後ろの頭も見る
+  - 受け手の話が切られ、相づちや返事だけが残っている
+  - 質問や振りだけが残り、答えが切れている
+  - 切った話題を後ろの発言が指している（前振りのない結論、「それ」「さっきの」）
+- 見つけたら retake_result.json を直し、Step 8 から流し直して、もう一度この Step で確かめる
+- 直したつなぎ目は、そこだけを集めた試聴ファイルにしてユーザーに渡す（各箇所の前にビープ）
+  ```bash
+  .venv/bin/python step09b_render_check.py --run ../runs/{run_id} --audition 3,7,12
+  ```
+  番号は seams.md の見出しの番号。
+
 ## Step 10: transcript (Python)
 話者ラベル付きMarkdownトランスクリプト生成。2分ごとにセクション区切り。
 
